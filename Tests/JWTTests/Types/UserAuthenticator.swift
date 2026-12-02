@@ -3,6 +3,7 @@ import Vapor
 
 struct UserAuthenticator: JWTAuthenticator {
     typealias Payload = TestUser
+    let keys: JWTKeyCollection
 
     func authenticate(jwt: TestUser, for request: Request) async throws {
         if jwt.name == "foo" {

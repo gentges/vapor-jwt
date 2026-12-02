@@ -1,35 +1,44 @@
 # ``JWT``
 
-JWT provides integrations between [JWTKit](https://github.com/vapor/jwt-kit) and [Vapor](https://github.com/vapor/vapor) to make it easy to work with JWTs in your Vapor application.
+JWT provides integrations between [JWTKit](https://github.com/vapor/jwt-kit) and [Vapor](https://github.com/vapor/vapor) to make it easy to work with JWTs in your Vapor 5 application.
 
 For more details, see the [Vapor Docs](https://docs.vapor.codes/security/jwt/).
 
-## Verifying identity tokens
+## Configuring `JWTService`
 
-Identity tokens must be verified against the audience identifiers accepted by the application (client IDs for Apple, Google, and Microsoft; project IDs for Firebase). Provider helpers accept `applicationIdentifier`, or use the identifier configured on `app.jwt.apple`, `app.jwt.google`, `app.jwt.microsoft`, or `app.jwt.firebaseAuth`:
+Create a ``JWTService`` during application setup and pass it to your routes, controllers, or authenticators:
 
 ```swift
-let token = try await req.jwt.apple.verify(applicationIdentifier: appleClientID)
+let jwt = JWTService(application: app)
+await jwt.keys.add(hmac: "a-string-secret-at-least-256-bits-long", digestAlgorithm: .sha256)
 ```
 
-To use `req.jwt.apple.verify()` without passing the ID each time, configure it first:
+## Verifying identity tokens
+
+Identity tokens must be verified against the audience identifiers accepted by the application (client IDs for Apple, Google, and Microsoft; project IDs for Firebase). Provider helpers accept `applicationIdentifier`, or use the identifier configured on `jwt.apple`, `jwt.google`, `jwt.microsoft`, or `jwt.firebaseAuth`:
 
 ```swift
-app.jwt.apple.applicationIdentifier = appleClientID
+let token = try await req.jwt(using: jwt).apple.verify(applicationIdentifier: appleClientID)
+```
+
+To use `req.jwt(using: jwt).apple.verify()` (or `jwt.apple.verify(req)`) without passing the ID each time, configure it first:
+
+```swift
+jwt.apple.applicationIdentifier = appleClientID
 ```
 
 For an endpoint that accepts several audience identifiers, use `expectedAudiences`:
 
 ```swift
-let token = try await req.jwt.google.verify(
+let token = try await req.jwt(using: jwt).google.verify(
     expectedAudiences: [webClientID, mobileClientID]
 )
 ```
 
-Generic identity-token verification accepts `expectedAudience` or `expectedAudiences` and checks signatures using keys registered in `app.jwt.keys`:
+Generic identity-token verification accepts `expectedAudience` or `expectedAudiences` and checks signatures using keys registered in `jwt.keys`:
 
 ```swift
-let token = try await req.jwt.verify(
+let token = try await req.jwt(using: jwt).verify(
     as: AppleIdentityToken.self,
     expectedAudience: appleClientID
 )
@@ -41,28 +50,29 @@ In Google mobile sign-in, a token requested for a backend server client ID can h
 
 ### Authenticating identity tokens
 
-The no-argument `JWTPayload.authenticator()` uses generic verification and does not check the audience. For an identity token type that conforms to `Authenticatable`, when the provider's signing keys are registered in `app.jwt.keys`, use the audience-aware overload:
+The audience-free `JWTPayload.authenticator(using:)` and `JWTPayload.authenticator(keys:)` use generic verification and do not check the audience. For an identity token type that conforms to `Authenticatable`, when the provider's signing keys are registered in `jwt.keys`, use the audience-aware overload:
 
 ```swift
 let protected = app.grouped(
-    AppleIdentityToken.authenticator(expectedAudience: appleClientID),
+    AppleIdentityToken.authenticator(using: jwt, expectedAudience: appleClientID),
     AppleIdentityToken.guardMiddleware()
 )
 ```
 
-If you have a custom `JWTAuthenticator` whose `Payload` is an identity token, replace it with a bearer authenticator that checks the audience. When using a provider helper to fetch its signing keys, call that helper with an expected audience. For example, with an `AppleUser` type conforming to `Authenticatable`:
+If you have a custom ``JWTAuthenticator`` whose `Payload` is an identity token, replace it with a `BearerAuthenticator` that checks the audience. When using a provider helper to fetch its signing keys, call that helper with an expected audience. For example, with an `AppleUser` type conforming to `Authenticatable`:
 
 ```swift
-struct AppleAuthenticator: AsyncBearerAuthenticator {
+struct AppleAuthenticator: BearerAuthenticator {
+    let jwt: JWTService
     let clientID: String
 
     func authenticate(bearer: BearerAuthorization, for request: Request) async throws {
-        let token = try await request.jwt.apple.verify(bearer.token, applicationIdentifier: clientID)
+        let token = try await jwt.apple.verify(bearer.token, applicationIdentifier: clientID)
         request.auth.login(AppleUser(subject: token.subject.value))
     }
 }
 ```
 
-If no audience is passed or configured, a provider helper still returns a signature-verified token for compatibility and logs a warning. It does not check that the token was issued for your application, so accepting it as a login is insecure. The audience-free `req.jwt.verify(as:)` and `authenticator()` calls on concrete identity token types are deprecated. Calls through a generic `JWTPayload` constraint, including custom `JWTAuthenticator` types, receive no compile-time warning; successful verification logs a runtime warning.
+If no audience is passed or configured, a provider helper still returns a signature-verified token for compatibility and logs a warning. It does not check that the token was issued for your application, so accepting it as a login is insecure. The audience-free `verify(as:)` and `authenticator(...)` calls on concrete identity token types are deprecated. Calls through a generic `JWTPayload` constraint, including custom ``JWTAuthenticator`` types, receive no compile-time warning; successful verification logs a runtime warning.
 
-Pass either `applicationIdentifier` or `expectedAudiences` in a provider helper call. An explicit audience list overrides an identifier configured on `app.jwt.<provider>` for that call.
+Pass either `applicationIdentifier` or `expectedAudiences` in a provider helper call. An explicit audience list overrides an identifier configured on `jwt.<provider>` for that call.
